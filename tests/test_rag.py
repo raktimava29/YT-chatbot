@@ -82,7 +82,7 @@ def test_relevant_documents(monkeypatch, sample_document):
 
     monkeypatch.setattr(
         rag,
-        "rag_chain",
+        "answer_chain",
         MockRAGChain(),
     )
 
@@ -130,7 +130,7 @@ def test_source_metadata_without_timestamps(monkeypatch):
 
     monkeypatch.setattr(
         rag,
-        "rag_chain",
+        "answer_chain",
         MockRAGChain(),
     )
 
@@ -164,7 +164,7 @@ def test_groq_generation_failure(monkeypatch, sample_document):
 
     monkeypatch.setattr(
         rag,
-        "rag_chain",
+        "answer_chain",
         MockRAGChain(),
     )
 
@@ -179,3 +179,100 @@ def test_format_timestamp():
     assert rag.format_timestamp(189.36) == "00:03:09"
     assert rag.format_timestamp(3600) == "01:00:00"
     assert rag.format_timestamp(8077.28) == "02:14:37"
+
+def test_followup_query_rewriting_uses_recent_history(monkeypatch):
+    class MockRewriteChain:
+        def invoke(self, inputs):
+            assert "USER: Explain reranking." in inputs["history"]
+            assert inputs["question"] == "Give me an example of that."
+            return "Give an example of reranking in a RAG retrieval pipeline."
+
+    monkeypatch.setattr(rag, "rewrite_chain", MockRewriteChain())
+    rewritten = rag.rewrite_follow_up(
+        "Give me an example of that.",
+        [{"role": "user", "content": "Explain reranking."}],
+    )
+    assert rewritten == "Give an example of reranking in a RAG retrieval pipeline."
+
+
+def test_standalone_question_skips_rewriting(monkeypatch):
+    class MockRewriteChain:
+        def invoke(self, inputs):
+            raise AssertionError("No history means no rewrite call")
+
+    monkeypatch.setattr(rag, "rewrite_chain", MockRewriteChain())
+    assert rag.rewrite_follow_up("What is micrograd?", []) == "What is micrograd?"
+
+
+def test_rewrite_failure_falls_back_to_original_question(monkeypatch):
+    class MockRewriteChain:
+        def invoke(self, inputs):
+            raise RuntimeError("rewriter unavailable")
+
+    monkeypatch.setattr(rag, "rewrite_chain", MockRewriteChain())
+    question = "Give me an example of that."
+    assert rag.rewrite_follow_up(question, [{"role": "user", "content": "Explain reranking."}]) == question
+
+
+def test_history_is_bounded_to_six_messages():
+    history = [{"role": "user", "content": f"turn {i}"} for i in range(9)]
+    formatted = rag.format_history(history)
+    assert "turn 0" not in formatted
+    assert "turn 2" in formatted
+    assert "turn 8" in formatted
+
+
+def test_contextual_question_retrieves_with_rewritten_query(monkeypatch, sample_document):
+    seen = {}
+
+    class MockRewriteChain:
+        def invoke(self, inputs):
+            return "Explain reranking with a concrete RAG example"
+
+    class MockAnswerChain:
+        def invoke(self, inputs):
+            assert inputs["question"] == "Give me an example of that."
+            assert "USER: Explain reranking." in inputs["history"]
+            return "Reranking orders retrieved chunks by relevance."
+
+    def mock_retrieve(**kwargs):
+        seen.update(kwargs)
+        return [(sample_document, 4.2)]
+
+    monkeypatch.setattr(rag, "rewrite_chain", MockRewriteChain())
+    monkeypatch.setattr(rag, "answer_chain", MockAnswerChain())
+    monkeypatch.setattr(rag, "retrieve_and_rerank", mock_retrieve)
+
+    result = rag.ask_video(
+        video_id="VMj-3S1tku0",
+        question="Give me an example of that.",
+        session_id="session-1",
+        history=[{"role": "user", "content": "Explain reranking."}],
+    )
+
+    assert seen["query"] == "Explain reranking with a concrete RAG example"
+    assert result["rewritten_query"] == seen["query"]
+    assert result["session_id"] == "session-1"
+
+
+def test_baseline_mode_skips_rewriting(monkeypatch, sample_document):
+    seen = {}
+
+    class MockAnswerChain:
+        def invoke(self, inputs):
+            return "Grounded answer"
+
+    def mock_retrieve(**kwargs):
+        seen.update(kwargs)
+        return [(sample_document, 3.0)]
+
+    monkeypatch.setattr(rag, "retrieve_and_rerank", mock_retrieve)
+    monkeypatch.setattr(rag, "answer_chain", MockAnswerChain())
+    result = rag.ask_video(
+        video_id="VMj-3S1tku0",
+        question="Give me an example of that.",
+        history=[{"role": "user", "content": "Explain reranking."}],
+        contextual=False,
+    )
+    assert seen["query"] == "Give me an example of that."
+    assert result["rewritten_query"] == "Give me an example of that."
