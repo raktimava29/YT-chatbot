@@ -215,11 +215,18 @@ def test_rewrite_failure_falls_back_to_original_question(monkeypatch):
 
 
 def test_history_is_bounded_to_six_messages():
-    history = [{"role": "user", "content": f"turn {i}"} for i in range(9)]
+    history = [
+        {"role": "user", "content": f"turn {i}"}
+        for i in range(9)
+    ]
+
     formatted = rag.format_history(history)
+
     assert "turn 0" not in formatted
-    assert "turn 2" in formatted
+    assert "turn 2" not in formatted
+    assert "turn 3" in formatted
     assert "turn 8" in formatted
+    assert formatted.count("USER:") == 6
 
 
 def test_contextual_question_retrieves_with_rewritten_query(monkeypatch, sample_document):

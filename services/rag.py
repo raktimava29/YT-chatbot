@@ -68,7 +68,7 @@ def format_history(history: list[dict] | None) -> str:
         content = str(message.get("content", "")).strip()
         if content:
             lines.append(f"{role}: {content[:4000]}")
-    return "\\n".join(lines) or "No previous conversation."
+    return "\n".join(lines) or "No previous conversation."
 
 
 def rewrite_follow_up(question: str, history: list[dict] | None) -> str:
@@ -181,7 +181,7 @@ async def stream_video_answer(
 ) -> AsyncIterator[str]:
     """Yield SSE events: meta, token, sources, done, or error."""
     def event(payload: dict) -> str:
-        return f"data: {json.dumps(payload, ensure_ascii=False)}\\n\\n"
+        return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
     try:
         context, sources, standalone_query, conversation = await run_in_threadpool(

@@ -18,10 +18,9 @@ JUDGE_PROMPT = ChatPromptTemplate.from_messages([
     ("system", """You are a strict evaluator of transcript-grounded QA.
 Score answer correctness against expected answer: 1 only if materially correct and complete; otherwise 0.
 For unanswerable questions, score 1 only if answer clearly says the information is unavailable in the video transcript.
-Do not reward unsupported claims. Return JSON only: {\"score\": 0 or 1, \"reason\": \"brief reason\"}."""),
+Do not reward unsupported claims. Return JSON only: {{\"score\": 0 or 1, \"reason\": \"brief reason\"}}."""),
     ("human", "Question: {question}\nExpected rubric: {expected}\nModel answer: {answer}"),
 ])
-
 
 def judge_answer(judge, question, expected, answer):
     result = judge.invoke(JUDGE_PROMPT.format_messages(
@@ -45,13 +44,27 @@ def main():
     if not os.getenv("GROQ_API_KEY"):
         raise SystemExit("GROQ_API_KEY is required for LLM-as-judge evaluation")
 
-    judge = ChatGroq(model="qwen/qwen3.8-27b", temperature=0, api_key=os.environ["GROQ_API_KEY"])
+    judge = ChatGroq(model="qwen/qwen3.8-27b", temperature=0, max_tokens=100, api_key=os.environ["GROQ_API_KEY"])
     dataset = json.loads(DATASET.read_text(encoding="utf-8"))
+    
+    output_path = Path(args.output)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    print(f"Checkpoint path: {output_path.resolve()}")
+
     records = []
+    if output_path.exists():
+        previous = json.loads(output_path.read_text(encoding="utf-8"))
+        records = previous.get("results", [])
+
+    completed_ids = {row["id"] for row in records}
 
     with httpx.Client(timeout=120.0) as client:
         for item in dataset:
+            if item["id"] in completed_ids:
+                continue
+
             outcomes = {}
+
             for mode, contextual in (("baseline", False), ("context_aware", True)):
                 payload = {
                     "video_id": args.video_id,
@@ -60,13 +73,41 @@ def main():
                     "history": item["history"] if contextual else [],
                     "contextual": contextual,
                 }
-                response = client.post(f"{args.api.rstrip('/')}/chat/ask", json=payload)
+
+                response = client.post(
+                    f"{args.api.rstrip('/')}/chat/ask",
+                    json=payload
+                )
                 response.raise_for_status()
+
                 answer = response.json().get("answer", "")
-                correct, reason = judge_answer(judge, item["question"], item["expected"], answer)
-                outcomes[mode] = {"answer": answer, "correct": correct, "judge_reason": reason}
+                correct, reason = judge_answer(
+                    judge, item["question"], item["expected"], answer
+                )
+
+                outcomes[mode] = {
+                    "answer": answer,
+                    "correct": correct,
+                    "judge_reason": reason
+                }
+
             records.append({**item, "results": outcomes})
-            print(f"{item['id']} {item['category']}: baseline={int(outcomes['baseline']['correct'])} context={int(outcomes['context_aware']['correct'])}")
+            completed_ids.add(item["id"])
+
+            output_path.write_text(
+                json.dumps({
+                    "video_id": args.video_id,
+                    "dataset_size": len(dataset),
+                    "results": records
+                }, indent=2, ensure_ascii=False),
+                encoding="utf-8"
+            )
+
+            print(
+                f"{item['id']} {item['category']}: "
+                f"baseline={int(outcomes['baseline']['correct'])} "
+                f"context={int(outcomes['context_aware']['correct'])}"
+            )
 
     total = len(records)
     summary = {}
